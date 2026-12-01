@@ -329,6 +329,7 @@ const DEFAULT_HOLIDAYS = [
   { agent: "Sophia", from: "2026-10-23", to: "2026-10-23" },
   { agent: "Ross", from: "2026-11-20", to: "2026-11-26" },
   { agent: "Angela", from: "2026-11-26", to: "2026-11-27" },
+  { agent: "Harvey", from: "2026-12-04", to: "2026-12-04" },
 ];
 
 // Check if an agent is on holiday on a given date string (e.g. "Mon 15/6")
@@ -381,6 +382,21 @@ function sophiaHandoverHour(dateStr) {
   const iso = `${yearGuess}-${String(month).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
   return iso >= "2026-11-16" ? 13 : 12;
 }
+
+// Sophia's last working day is Thu 10 Dec 2026 — hidden from every view after it.
+const SOPHIA_LAST_DAY = "2026-12-10";
+function sophiaHasLeft(dateStr) {
+  const { day, month } = parseDate(dateStr);
+  const yearGuess = month >= 6 ? 2026 : 2027;
+  const iso = `${yearGuess}-${String(month).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+  return iso > SOPHIA_LAST_DAY;
+}
+
+// One-off HubSpot cover for specific dates (shown unless that person is on holiday).
+// Fri 4/12: Harvey is off, so Ross covers Angela's lunch.
+const EXTRA_HUBSPOT_COVER = {
+  "Fri 4/12": [{ name: "Ross", start: 17.5, end: 18.5 }],
+};
 
 // Format hour — handles half hours e.g. 16.5 → "16:30"
 const fmt = h => `${String(Math.floor(h)).padStart(2,"0")}:${h % 1 === 0.5 ? "30" : "00"}`;
@@ -542,7 +558,7 @@ function buildSlack(day, agents, weekday, onHoliday) {
   const lines = [`📅 ${day.date} — Cotta Concierge Daily Brief`, "", "Today's team:"];
   if (weekday) {
     if (!onHoliday.includes("Ross"))   lines.push("• @Ross — 09:00–17:00 (oversight)");
-    if (!onHoliday.includes("Sophia")) lines.push("• @Sophia — 09:00–17:00");
+    if (!sophiaHasLeft(day.date) && !onHoliday.includes("Sophia")) lines.push("• @Sophia — 09:00–17:00");
   }
   agents.forEach(a => lines.push(`• @${a.name} — ${fmt(a.start)}–${fmt(a.end)}`));
   if (onHoliday.length > 0) {
@@ -633,6 +649,7 @@ export default function App() {
   const rows    = assignTasks(agents);
   const weekday = isWD(day.date);
   const sophiaEnd = sophiaHandoverHour(day.date);
+  const sophiaGone = sophiaHasLeft(day.date);
   const warn    = agents.length < (weekday ? 1 : 2) && !isUKOnlyCoverDay(day.date);
   const onHoliday = getOnHoliday(day, holidays);
   const slack   = buildSlack(day, agents, weekday, onHoliday);
@@ -735,7 +752,7 @@ export default function App() {
                       // Flag if both Ross and Sophia are off on same weekday
                       if (wd) {
                         const rossOff   = isOnHoliday("Ross",   day.date, holidays);
-                        const sophiaOff = isOnHoliday("Sophia", day.date, holidays);
+                        const sophiaOff = sophiaHasLeft(day.date) || isOnHoliday("Sophia", day.date, holidays);
                         if (rossOff && sophiaOff && !breachDays.includes(day.date)) breachDays.push(day.date);
                       }
                     });
@@ -857,7 +874,7 @@ export default function App() {
         </div>
         {weekday && <>
           <Pill bg="#F5D5DC" border="#8B1C3C" color="#8B1C3C">Ross 09:00–17:00 oversight</Pill>
-          <Pill bg="#EDE0D4" border="#9B7E6E" color="#6B4C3B">Sophia 09:00–17:00</Pill>
+          {!sophiaGone && <Pill bg="#EDE0D4" border="#9B7E6E" color="#6B4C3B">Sophia 09:00–17:00</Pill>}
         </>}
         {agents.map(a => (
           <Pill key={a.name} bg={COLORS[a.name] + "15"} border={COLORS[a.name] + "60"} color={COLORS[a.name]}>
@@ -901,33 +918,44 @@ export default function App() {
               : <Block left={pct(9)} width={wpct(9,17)} bg="#F5D5DC" border="#8B1C3C" label="Oversight" labelColor="#8B1C3C" />
             }
           </Row>
-          <Row label="Sophia" color="#6B4C3B">
-            {onHoliday.includes("Sophia")
-              ? <Block left={pct(S)} width={wpct(S,E)} bg="#F5D5DC" border="#D4A0A8" label="🏖 On holiday" labelColor="#8B1C3C" dashed />
-              : <>
-                  <Block left={pct(9)}  width={wpct(9,sophiaEnd)}  bg="#E8D9CC" border="#6B4C3B" label="All tasks"       labelColor="#6B4C3B" />
-                  <Block left={pct(sophiaEnd)} width={wpct(sophiaEnd,17)} bg="#EDE0D4" border="#9B7E6E" label="Partner Queries" labelColor="#9B7E6E" />
-                </>
-            }
-          </Row>
+          {!sophiaGone && (
+            <Row label="Sophia" color="#6B4C3B">
+              {onHoliday.includes("Sophia")
+                ? <Block left={pct(S)} width={wpct(S,E)} bg="#F5D5DC" border="#D4A0A8" label="🏖 On holiday" labelColor="#8B1C3C" dashed />
+                : <>
+                    <Block left={pct(9)}  width={wpct(9,sophiaEnd)}  bg="#E8D9CC" border="#6B4C3B" label="All tasks"       labelColor="#6B4C3B" />
+                    <Block left={pct(sophiaEnd)} width={wpct(sophiaEnd,17)} bg="#EDE0D4" border="#9B7E6E" label="Partner Queries" labelColor="#9B7E6E" />
+                  </>
+              }
+            </Row>
+          )}
           <div style={{ borderTop: "1px solid #D4B8A8", margin: "8px 0", marginLeft: 112 }} />
         </>}
 
         {/* Task rows */}
         {rows.map(({ task, blocks }) => (
           <Row key={task} label={task} color={TCOLS[task]}>
-            {weekday && !onHoliday.includes("Sophia") && (
+            {weekday && !sophiaGone && !onHoliday.includes("Sophia") && (
               <Block left={pct(9)} width={wpct(9, sophiaEnd)}
                 bg={TCOLS[task] + "20"} border={TCOLS[task] + "55"}
                 label="Sophia" labelColor="#6B4C3B" />
             )}
-            {/* Mondays have no PH agents on shift — Ross covers the rest of
-                the day on HubSpot once Sophia hands over to Partner Queries. */}
-            {weekday && isUKOnlyCoverDay(day.date) && !onHoliday.includes("Ross") && (
-              <Block left={pct(sophiaEnd)} width={wpct(sophiaEnd, 17)}
+            {/* Ross on HubSpot: Mondays (no PH agents) he covers after Sophia
+                hands over, or the whole 9–17 day once Sophia has left. After
+                she leaves he also covers Tue–Fri mornings until the PH start. */}
+            {weekday && (isUKOnlyCoverDay(day.date) || sophiaGone) && !onHoliday.includes("Ross") && (
+              <Block left={pct(sophiaGone ? 9 : sophiaEnd)}
+                width={wpct(sophiaGone ? 9 : sophiaEnd, isUKOnlyCoverDay(day.date) ? 17 : sophiaEnd)}
                 bg={TCOLS[task] + "20"} border={TCOLS[task] + "55"}
                 label="Ross" labelColor={COLORS.Ross} />
             )}
+            {(EXTRA_HUBSPOT_COVER[day.date] || [])
+              .filter(c => !onHoliday.includes(c.name))
+              .map(c => (
+                <Block key={"extra-" + c.name + c.start} left={pct(c.start)} width={wpct(c.start, c.end)}
+                  bg={TCOLS[task] + "20"} border={TCOLS[task] + "55"}
+                  label={c.name} labelColor={COLORS[c.name]} />
+              ))}
             {blocks.map((b, i) => {
               // Split width evenly when multiple agents share the exact same
               // time range on this task (happens when 4+ agents overlap)
