@@ -330,6 +330,7 @@ const DEFAULT_HOLIDAYS = [
   { agent: "Ross", from: "2026-11-20", to: "2026-11-26" },
   { agent: "Angela", from: "2026-11-26", to: "2026-11-27" },
   { agent: "Harvey", from: "2026-12-04", to: "2026-12-04" },
+  { agent: "Harvey", from: "2026-12-12", to: "2026-12-12" },
 ];
 
 // Check if an agent is on holiday on a given date string (e.g. "Mon 15/6")
@@ -393,10 +394,23 @@ function sophiaHasLeft(dateStr) {
 }
 
 // One-off HubSpot cover for specific dates (shown unless that person is on holiday).
-// Fri 4/12: Harvey is off, so Ross covers Angela's lunch.
+// Use start/end for fixed hours, or lunchOf to cover whatever lunch slot that agent gets.
+//   Fri 4/12:  Harvey is off, so Ross covers Angela's lunch.
+//   Sat 12/12: Harvey is off, so Ross covers his 9-13 and Angela's lunch.
 const EXTRA_HUBSPOT_COVER = {
-  "Fri 4/12": [{ name: "Ross", start: 17.5, end: 18.5 }],
+  "Fri 4/12":  [{ name: "Ross", lunchOf: "Angela" }],
+  "Sat 12/12": [{ name: "Ross", start: 9, end: 13 }, { name: "Ross", lunchOf: "Angela" }],
 };
+function extraCoverFor(dateStr, agents, onHoliday) {
+  return (EXTRA_HUBSPOT_COVER[dateStr] || [])
+    .filter(c => !onHoliday.includes(c.name))
+    .map(c => {
+      if (!c.lunchOf) return c;
+      const a = agents.find(x => x.name === c.lunchOf);
+      return a && a.lunch ? { name: c.name, start: a.lunch[0], end: a.lunch[1] } : null;
+    })
+    .filter(Boolean);
+}
 
 // Format hour — handles half hours e.g. 16.5 → "16:30"
 const fmt = h => `${String(Math.floor(h)).padStart(2,"0")}:${h % 1 === 0.5 ? "30" : "00"}`;
@@ -561,6 +575,14 @@ function buildSlack(day, agents, weekday, onHoliday) {
     if (!sophiaHasLeft(day.date) && !onHoliday.includes("Sophia")) lines.push("• @Sophia — 09:00–17:00");
   }
   agents.forEach(a => lines.push(`• @${a.name} — ${fmt(a.start)}–${fmt(a.end)}`));
+  // Weekend cover from UK staff isn't in the weekday list above, so list it here
+  if (!weekday) {
+    const byName = {};
+    extraCoverFor(day.date, agents, onHoliday).forEach(c =>
+      (byName[c.name] = byName[c.name] || []).push(`${fmt(c.start)}–${fmt(c.end)}`));
+    Object.entries(byName).forEach(([n, spans]) =>
+      lines.push(`• @${n} — ${spans.join(" and ")} (HubSpot cover)`));
+  }
   if (onHoliday.length > 0) {
     lines.push("", `🏖 On holiday today: ${onHoliday.join(", ")}`);
   }
@@ -949,9 +971,7 @@ export default function App() {
                 bg={TCOLS[task] + "20"} border={TCOLS[task] + "55"}
                 label="Ross" labelColor={COLORS.Ross} />
             )}
-            {(EXTRA_HUBSPOT_COVER[day.date] || [])
-              .filter(c => !onHoliday.includes(c.name))
-              .map(c => (
+            {extraCoverFor(day.date, agents, onHoliday).map(c => (
                 <Block key={"extra-" + c.name + c.start} left={pct(c.start)} width={wpct(c.start, c.end)}
                   bg={TCOLS[task] + "20"} border={TCOLS[task] + "55"}
                   label={c.name} labelColor={COLORS[c.name]} />
