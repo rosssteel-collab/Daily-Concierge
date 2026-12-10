@@ -356,7 +356,24 @@ function isOnHoliday(agentName, dateStr, holidays) {
 const NAMES  = { D: "Danica", A: "Angela", K: "Kylene", H: "Harvey", S: "Sophia", R: "Ross" };
 const COLORS = { Danica: "#8B1C3C", Angela: "#C4622D", Kylene: "#6B7C3A", Harvey: "#4A6FA5", Sophia: "#7C3A6B", Ross: "#2C6B5A" };
 const TASKS  = ["HubSpot"];
-const TCOLS  = { "HubSpot": "#8B1C3C" };
+
+// Extra tasks, fitted into PH agents' free time (never over HubSpot or lunch).
+//   Daily (Tue-Fri): two 2h tasks, given to different agents where possible.
+//   Weekly (Saturday): one 2h check for the whole week's orders.
+// They only apply from EXTRA_TASKS_START onward.
+const DAILY_TASKS = [
+  { name: "Listings Review", hours: 2 }, // partner listings: odd images / changed descriptions
+  { name: "Price Check",     hours: 2 }, // listing prices vs in-store / website prices
+];
+const WEEKLY_TASK = { name: "Orders Check", hours: 2 }; // last week's orders show as delivered
+const EXTRA_TASKS_START = "2026-12-15"; // first day: Tue 15 Dec
+
+const TCOLS  = {
+  "HubSpot": "#8B1C3C",
+  "Listings Review": "#B07A1F",
+  "Price Check": "#2F6F8F",
+  "Orders Check": "#6B4C8A",
+};
 
 // Timeline constants — work in half-hour units throughout
 const S = 9, E = 23, SPAN = E - S;
@@ -410,6 +427,17 @@ function extraCoverFor(dateStr, agents, onHoliday) {
       return a && a.lunch ? { name: c.name, start: a.lunch[0], end: a.lunch[1] } : null;
     })
     .filter(Boolean);
+}
+
+function toISO(dateStr) {
+  const { day, month } = parseDate(dateStr);
+  const yearGuess = month >= 6 ? 2026 : 2027;
+  return `${yearGuess}-${String(month).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+}
+// Whole days since 1970 — used to rotate who gets which task, deterministically
+function dayNumber(dateStr) {
+  const [y, m, d] = toISO(dateStr).split("-").map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
 }
 
 // Format hour — handles half hours e.g. 16.5 → "16:30"
@@ -568,7 +596,77 @@ function assignTasks(agents) {
 }
 
 // ── SLACK BRIEF GENERATOR ────────────────────────────────────────────
-function buildSlack(day, agents, weekday, onHoliday) {
+// ── EXTRA TASK ASSIGNMENT ────────────────────────────────────────────
+// Runs AFTER HubSpot and lunches are settled and only uses time left over.
+// Each task is one unbroken block. Returns [{ task, name, start, end }], or
+// { task, name: null } when nobody has a long enough gap that day.
+function assignExtraTasks(day, agents, hubspotBlocks) {
+  const date = day.date;
+  if (toISO(date) < EXTRA_TASKS_START || agents.length === 0 || date.startsWith("Sun")) return [];
+  const isSat = date.startsWith("Sat");
+  const tasks = isSat ? [WEEKLY_TASK] : DAILY_TASKS;
+
+  // Each agent's free half-hour units: on shift, not at lunch, not on HubSpot
+  const free = {};
+  agents.forEach(a => {
+    const set = new Set();
+    for (let h2 = S2; h2 < E2; h2++) {
+      if (!avail2(a, h2)) continue;
+      const t = h2 / 2;
+      if (hubspotBlocks.some(b => b.name === a.name && t >= b.start && t < b.end)) continue;
+      set.add(h2);
+    }
+    free[a.name] = set;
+  });
+
+  const findRun = (name, units) => {
+    for (let h2 = S2; h2 + units <= E2; h2++) {
+      let ok = true;
+      for (let k = 0; k < units; k++) if (!free[name].has(h2 + k)) { ok = false; break; }
+      if (ok) return h2;
+    }
+    return null;
+  };
+  const place = (name, task) => {
+    const units = task.hours * 2;
+    const st = findRun(name, units);
+    if (st === null) return null;
+    for (let k = 0; k < units; k++) free[name].delete(st + k);
+    return { task: task.name, name, start: st / 2, end: st / 2 + task.hours };
+  };
+
+  const n = dayNumber(date);
+  const eligible = agents.filter(a => findRun(a.name, tasks[0].hours * 2) !== null);
+  const results = [];
+
+  if (isSat) {
+    // Weekly check: whoever has the most free time; on a tie, alternate by week
+    const ranked = [...eligible].sort((a, b) => free[b.name].size - free[a.name].size);
+    if (ranked.length >= 2 && free[ranked[0].name].size === free[ranked[1].name].size && Math.floor(n / 7) % 2 === 1) {
+      [ranked[0], ranked[1]] = [ranked[1], ranked[0]];
+    }
+    const r = ranked.length ? place(ranked[0].name, tasks[0]) : null;
+    results.push(r || { task: tasks[0].name, name: null });
+    return results;
+  }
+
+  if (eligible.length >= 2) {
+    // Different agent per task; the pairing swaps every day so it stays fair
+    const pair = n % 2 === 0 ? [eligible[0], eligible[1]] : [eligible[1], eligible[0]];
+    tasks.forEach((t, i) => results.push(place(pair[i].name, t)));
+    return results;
+  }
+
+  // Only one agent has room: give them what fits, alternating which task goes first
+  const order = n % 2 === 0 ? tasks : [...tasks].reverse();
+  order.forEach(t => {
+    const r = eligible.length ? place(eligible[0].name, t) : null;
+    results.push(r || { task: t.name, name: null });
+  });
+  return tasks.map(t => results.find(r => r.task === t.name));
+}
+
+function buildSlack(day, agents, weekday, onHoliday, extras = []) {
   const lines = [`📅 ${day.date} — Cotta Concierge Daily Brief`, "", "Today's team:"];
   if (weekday) {
     if (!onHoliday.includes("Ross"))   lines.push("• @Ross — 09:00–17:00 (oversight)");
@@ -588,6 +686,12 @@ function buildSlack(day, agents, weekday, onHoliday) {
   }
   lines.push("", "Lunch schedule:");
   agents.forEach(a => lines.push(`• ${a.name} — ${fmt(a.lunch[0])}–${fmt(a.lunch[1])}`));
+  if (extras.length > 0) {
+    lines.push("", "Tasks:");
+    extras.forEach(e => lines.push(e.name
+      ? `• ${e.task} — @${e.name} ${fmt(e.start)}–${fmt(e.end)}`
+      : `• ${e.task} — ⚠ not covered today (no free time)`));
+  }
   lines.push("", "React ✅ once seen. Notify in thread before stepping away. Don't hand over until the next person reacts.");
   return lines.join("\n");
 }
@@ -669,12 +773,13 @@ export default function App() {
   const day     = week.days[dy];
   const agents  = getAgents(day, holidays);
   const rows    = assignTasks(agents);
+  const extras  = assignExtraTasks(day, agents, rows.find(r => r.task === "HubSpot").blocks);
   const weekday = isWD(day.date);
   const sophiaEnd = sophiaHandoverHour(day.date);
   const sophiaGone = sophiaHasLeft(day.date);
   const warn    = agents.length < (weekday ? 1 : 2) && !isUKOnlyCoverDay(day.date);
   const onHoliday = getOnHoliday(day, holidays);
-  const slack   = buildSlack(day, agents, weekday, onHoliday);
+  const slack   = buildSlack(day, agents, weekday, onHoliday, extras);
   const hours   = Array.from({ length: SPAN + 1 }, (_, i) => S + i);
 
   return (
@@ -994,6 +1099,19 @@ export default function App() {
           </Row>
         ))}
 
+        {/* Extra tasks (listings, prices, weekly orders check) */}
+        {extras.map(e => (
+          <Row key={e.task} label={e.task} color={TCOLS[e.task]}>
+            {e.name
+              ? <Block left={pct(e.start)} width={wpct(e.start, e.end)}
+                  bg={TCOLS[e.task] + "20"} border={TCOLS[e.task] + "66"}
+                  label={e.name} labelColor={COLORS[e.name]} />
+              : <Block left={pct(S)} width={wpct(S, E)} bg="#F5D5DC" border="#D4A0A8"
+                  label="⚠ Not covered — no free PH time" labelColor="#8B1C3C" dashed />
+            }
+          </Row>
+        ))}
+
         <div style={{ borderTop: "1px solid #D4B8A8", margin: "8px 0", marginLeft: 112 }} />
 
         {/* PH holiday rows — show for any PH agent on holiday, shift or not */}
@@ -1033,7 +1151,7 @@ export default function App() {
 
       {/* Legend */}
       <div style={{ display: "flex", gap: 14, marginBottom: 20, flexWrap: "wrap" }}>
-        {TASKS.map(t => (
+        {[...TASKS, ...extras.map(e => e.task)].map(t => (
           <div key={t} style={{ display: "flex", alignItems: "center", gap: 5 }}>
             <div style={{ width: 10, height: 10, borderRadius: 2, background: TCOLS[t] + "30", border: `1px solid ${TCOLS[t]}55` }} />
             <span style={{ fontSize: 9, color: "#9B7E6E" }}>{t}</span>
