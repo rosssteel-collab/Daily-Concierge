@@ -283,9 +283,9 @@ const MONTHS = [
     ]},
     { label: "Week 3", dates: "14–20 Dec", days: [
       { date: "Mon 14/12", D: null, A: null,    K: null, H: null    },
-      { date: "Tue 15/12", D: null, A: [13,22], K: null, H: [13,22] },
-      { date: "Wed 16/12", D: null, A: [13,22], K: null, H: [13,22] },
-      { date: "Thu 17/12", D: null, A: [13,22], K: null, H: [13,22] },
+      { date: "Tue 15/12", D: null, A: [9,18],  K: null, H: [13,22] },
+      { date: "Wed 16/12", D: null, A: [9,18],  K: null, H: [13,22] },
+      { date: "Thu 17/12", D: null, A: [9,18],  K: null, H: [13,22] },
       { date: "Fri 18/12", D: null, A: [13,22], K: null, H: [13,22] },
       { date: "Sat 19/12", D: null, A: [9,18],  K: null, H: [13,22] },
       { date: "Sun 20/12", D: null, A: null,    K: null, H: null    },
@@ -331,6 +331,11 @@ const DEFAULT_HOLIDAYS = [
   { agent: "Angela", from: "2026-11-26", to: "2026-11-27" },
   { agent: "Harvey", from: "2026-12-04", to: "2026-12-04" },
   { agent: "Harvey", from: "2026-12-12", to: "2026-12-12" },
+  { agent: "Ross", from: "2026-12-15", to: "2026-12-17" },
+  // Business closed 25-26 Dec — everyone still working is off
+  { agent: "Ross", from: "2026-12-25", to: "2026-12-26" },
+  { agent: "Angela", from: "2026-12-25", to: "2026-12-26" },
+  { agent: "Harvey", from: "2026-12-25", to: "2026-12-26" },
 ];
 
 // Check if an agent is on holiday on a given date string (e.g. "Mon 15/6")
@@ -365,6 +370,13 @@ const DAILY_TASKS = [
   { name: "Listings Review", hours: 2 }, // partner listings: odd images / changed descriptions
   { name: "Price Check",     hours: 2 }, // listing prices vs in-store / website prices
 ];
+// Days where only one daily task is scheduled (Angela covers HubSpot most of the day,
+// so there is only room for one) — alternating between the two.
+const SINGLE_TASK_DAYS = {
+  "Tue 15/12": "Listings Review",
+  "Wed 16/12": "Price Check",
+  "Thu 17/12": "Listings Review",
+};
 const WEEKLY_TASK = { name: "Orders Check", hours: 2 }; // last week's orders show as delivered
 const EXTRA_TASKS_START = "2026-12-15"; // first day: Tue 15 Dec
 
@@ -439,6 +451,10 @@ function dayNumber(dateStr) {
   const [y, m, d] = toISO(dateStr).split("-").map(Number);
   return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
 }
+
+// Days the whole business is shut — no staffing warnings, no "rota not published" notice
+const CLOSED_DATES = ["2026-12-25", "2026-12-26"];
+const isClosedDay = dateStr => CLOSED_DATES.includes(toISO(dateStr));
 
 // Format hour — handles half hours e.g. 16.5 → "16:30"
 const fmt = h => `${String(Math.floor(h)).padStart(2,"0")}:${h % 1 === 0.5 ? "30" : "00"}`;
@@ -604,7 +620,9 @@ function assignExtraTasks(day, agents, hubspotBlocks) {
   const date = day.date;
   if (toISO(date) < EXTRA_TASKS_START || agents.length === 0 || date.startsWith("Sun")) return [];
   const isSat = date.startsWith("Sat");
-  const tasks = isSat ? [WEEKLY_TASK] : DAILY_TASKS;
+  const tasks = isSat ? [WEEKLY_TASK]
+    : SINGLE_TASK_DAYS[date] ? DAILY_TASKS.filter(t => t.name === SINGLE_TASK_DAYS[date])
+    : DAILY_TASKS;
 
   // Each agent's free half-hour units: on shift, not at lunch, not on HubSpot
   const free = {};
@@ -667,6 +685,7 @@ function assignExtraTasks(day, agents, hubspotBlocks) {
 }
 
 function buildSlack(day, agents, weekday, onHoliday, extras = []) {
+  if (isClosedDay(day.date)) return `📅 ${day.date} — Cotta Concierge is closed today. No cover required.`;
   const lines = [`📅 ${day.date} — Cotta Concierge Daily Brief`, "", "Today's team:"];
   if (weekday) {
     if (!onHoliday.includes("Ross"))   lines.push("• @Ross — 09:00–17:00 (oversight)");
@@ -777,7 +796,8 @@ export default function App() {
   const weekday = isWD(day.date);
   const sophiaEnd = sophiaHandoverHour(day.date);
   const sophiaGone = sophiaHasLeft(day.date);
-  const warn    = agents.length < (weekday ? 1 : 2) && !isUKOnlyCoverDay(day.date);
+  const closed  = isClosedDay(day.date);
+  const warn    = agents.length < (weekday ? 1 : 2) && !isUKOnlyCoverDay(day.date) && !closed;
   const onHoliday = getOnHoliday(day, holidays);
   const slack   = buildSlack(day, agents, weekday, onHoliday, extras);
   const hours   = Array.from({ length: SPAN + 1 }, (_, i) => S + i);
@@ -871,6 +891,7 @@ export default function App() {
                   month.weeks.forEach(week => {
                     week.days.forEach(day => {
                       if (!isOnHoliday(h.agent, day.date, [h])) return;
+                      if (isClosedDay(day.date)) return; // whole business closed — not a staffing breach
                       const wd = isWD(day.date);
                       // Current staffing with this (already-approved) holiday applied
                       const remaining = getAgents(day, holidays);
@@ -949,7 +970,7 @@ export default function App() {
       <div style={{ display: "flex", gap: 4, marginBottom: 20, flexWrap: "wrap" }}>
         {week.days.map((d, i) => {
           const n = Object.keys(NAMES).filter(k => d[k]).length;
-          const bad = n < (isWD(d.date) ? 1 : 2) && !isUKOnlyCoverDay(d.date);
+          const bad = n < (isWD(d.date) ? 1 : 2) && !isUKOnlyCoverDay(d.date) && !isClosedDay(d.date);
           return (
             <button key={i} onClick={() => setDy(i)} style={{
               background: dy === i ? "#2C1A0E" : "#EDE0D4",
@@ -966,7 +987,16 @@ export default function App() {
       </div>
 
       {/* Rota not yet published notice */}
-      {agents.length === 0 && !isUKOnlyCoverDay(day.date) && (
+      {closed && (
+        <div style={{
+          background: "#F5D5DC", border: "1px solid #D4A0A8",
+          borderRadius: 8, padding: "10px 14px", marginBottom: 16,
+          fontSize: 11, color: "#8B1C3C", textAlign: "center", fontWeight: 600,
+        }}>
+          🎄 Business closed — no cover required.
+        </div>
+      )}
+      {agents.length === 0 && !isUKOnlyCoverDay(day.date) && !closed && (
         <div style={{
           background: "#EDE0D4", border: "1px solid #D4B8A8",
           borderRadius: 8, padding: "10px 14px", marginBottom: 16,
