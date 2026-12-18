@@ -381,9 +381,11 @@ const SINGLE_TASK_DAYS = {
 //   lunches: { Name: [start, end] }  fixed lunch slots
 //   tasks:   [{ task, name, start, end }]  fixed extra tasks; that person is taken off
 //            HubSpot for the block (the others cover) and the auto-assigner is skipped
+//   noRossHubSpot: true  take Ross off the HubSpot cover that day (oversight stays)
 //   brief:   full Slack brief text, used verbatim instead of the generated one
 const DAY_OVERRIDES = {
   "Fri 18/12": {
+    noRossHubSpot: true,
     lunches: { Angela: [13.5, 14.5], Harvey: [16.5, 17.5] },
     tasks: [{ task: "Listings Review", name: "Harvey", start: 14.5, end: 16.5 }],
     brief: `:date: *Fri 18/12 - Cotta Concierge Daily Brief*
@@ -1161,7 +1163,7 @@ export default function App() {
             {/* Ross on HubSpot: Mondays (no PH agents) he covers after Sophia
                 hands over, or the whole 9–17 day once Sophia has left. After
                 she leaves he also covers Tue–Fri mornings until the PH start. */}
-            {weekday && (isUKOnlyCoverDay(day.date) || sophiaGone) && !onHoliday.includes("Ross") && (
+            {weekday && (isUKOnlyCoverDay(day.date) || sophiaGone) && !onHoliday.includes("Ross") && !(DAY_OVERRIDES[day.date] || {}).noRossHubSpot && (
               <Block left={pct(sophiaGone ? 9 : sophiaEnd)}
                 width={wpct(sophiaGone ? 9 : sophiaEnd, isUKOnlyCoverDay(day.date) ? 17 : sophiaEnd)}
                 bg={TCOLS[task] + "20"} border={TCOLS[task] + "55"}
