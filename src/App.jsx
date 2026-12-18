@@ -286,7 +286,7 @@ const MONTHS = [
       { date: "Tue 15/12", D: null, A: [9,18],  K: null, H: [13,22] },
       { date: "Wed 16/12", D: null, A: [9,18],  K: null, H: [13,22] },
       { date: "Thu 17/12", D: null, A: [9,18],  K: null, H: [13,22] },
-      { date: "Fri 18/12", D: null, A: [13,22], K: null, H: [13,22] },
+      { date: "Fri 18/12", D: null, A: [9,18],  K: null, H: [13,22] },
       { date: "Sat 19/12", D: null, A: [9,18],  K: null, H: [13,22] },
       { date: "Sun 20/12", D: null, A: null,    K: null, H: null    },
     ]},
@@ -376,6 +376,56 @@ const SINGLE_TASK_DAYS = {
   "Tue 15/12": "Listings Review",
   "Wed 16/12": "Price Check",
   "Thu 17/12": "Listings Review",
+};
+// One-off hand-set days. Optional fields:
+//   lunches: { Name: [start, end] }  fixed lunch slots
+//   tasks:   [{ task, name, start, end }]  fixed extra tasks; that person is taken off
+//            HubSpot for the block (the others cover) and the auto-assigner is skipped
+//   brief:   full Slack brief text, used verbatim instead of the generated one
+const DAY_OVERRIDES = {
+  "Fri 18/12": {
+    lunches: { Angela: [13.5, 14.5], Harvey: [16.5, 17.5] },
+    tasks: [{ task: "Listings Review", name: "Harvey", start: 14.5, end: 16.5 }],
+    brief: `:date: *Fri 18/12 - Cotta Concierge Daily Brief*
+
+Morning all,
+
+I'm back today. Thank you for keeping things moving while I was away.
+
+Christmas is one week away. We're continuing with *experiences* for social content: festive gatherings, togetherness, gifting and seasonal treats. Some ideas:
+• *One week to go.* The final-week favourites worth getting in before the big day.
+• *Christmas Day, start to finish.* From a festive breakfast to an afternoon treat to an evening board, all from our partners.
+• *Twixtmas.* Those slow, lovely days between Christmas and New Year. Show the treats that make them feel special.
+
+*Quick reminders:* one clear message per post, no more than 2 lines per text block, and slower or fade-out text transitions so people have time to read.
+
+Please aim for *3 unique posts each*, with *at least 2 from everyone* shared in the social channel by the end of your shift.
+
+*Today's task*
+• *Harvey, Listings Review, 14:30–16:30.* Angela, you'll be covering chats and tickets during this time.
+As before, don't edit live listings. Send your findings to me by DM at the end of your task.
+
+*Housekeeping*
+• *Brand:* elevated and on brand, no focus on hot food delivery or same-day delivery.
+• *Canva:* post in the social channel when you log in and out so only one person is in at a time.
+• *Chats and tickets:* keep a close eye on chats in Admin and email tickets in HubSpot throughout the day.
+
+As always, come to me with anything you need.
+
+Today's team:
+• @Ross - 09:00–17:00 (oversight)
+• @Angela - 09:00–18:00
+• @Harvey - 13:00–22:00
+
+Lunch schedule:
+• Angela - 13:30–14:30
+• Harvey - 16:30–17:30
+
+Tasks:
+• Listings Review - @Harvey 14:30–16:30
+
+React ✅ once seen. Notify in thread before stepping away. Don't hand over until the next person reacts.`,
+  },
 };
 const WEEKLY_TASK = { name: "Orders Check", hours: 2 }; // last week's orders show as delivered
 const EXTRA_TASKS_START = "2026-12-15"; // first day: Tue 15 Dec
@@ -546,7 +596,9 @@ function getAgents(day, holidays = []) {
       return { name: NAMES[k], start: s, end: e, lunch: null };
     });
   agents.sort((a, b) => a.start - b.start);
-  return assignLunches(agents);
+  const withLunches = assignLunches(agents);
+  const fixedLunches = (DAY_OVERRIDES[day.date] || {}).lunches || {};
+  return withLunches.map(a => fixedLunches[a.name] ? { ...a, lunch: fixedLunches[a.name] } : a);
 }
 
 // Get agents on holiday on a given day (for display)
@@ -575,7 +627,7 @@ function avail2(agent, h2) {
   return true;
 }
 
-function assignTasks(agents) {
+function assignTasks(agents, busy = []) {
   // "Sticky handover" ownership: whoever is on HubSpot keeps it for as long
   // as they're available. Only when they go to lunch or finish their shift
   // does it hand over to the next agent, rotating through everyone on shift
@@ -587,7 +639,8 @@ function assignTasks(agents) {
 
   for (let h2 = S2; h2 < E2; h2++) {
     const t = h2 / 2;
-    const pool = agents.filter(a => avail2(a, h2));
+    const pool = agents.filter(a => avail2(a, h2)
+      && !busy.some(b => b.name === a.name && t >= b.start && t < b.end));
 
     let owner = null;
     if (pool.length) {
@@ -616,8 +669,15 @@ function assignTasks(agents) {
 // Runs AFTER HubSpot and lunches are settled and only uses time left over.
 // Each task is one unbroken block. Returns [{ task, name, start, end }], or
 // { task, name: null } when nobody has a long enough gap that day.
+function fixedTasksFor(dateStr, agents) {
+  const ov = DAY_OVERRIDES[dateStr];
+  return ov && ov.tasks ? ov.tasks.filter(f => agents.some(a => a.name === f.name)) : null;
+}
+
 function assignExtraTasks(day, agents, hubspotBlocks) {
   const date = day.date;
+  const fixed = fixedTasksFor(date, agents);
+  if (fixed) return fixed;
   if (toISO(date) < EXTRA_TASKS_START || agents.length === 0 || date.startsWith("Sun")) return [];
   const isSat = date.startsWith("Sat");
   const tasks = isSat ? [WEEKLY_TASK]
@@ -686,6 +746,7 @@ function assignExtraTasks(day, agents, hubspotBlocks) {
 
 function buildSlack(day, agents, weekday, onHoliday, extras = []) {
   if (isClosedDay(day.date)) return `📅 ${day.date} — Cotta Concierge is closed today. No cover required.`;
+  if (DAY_OVERRIDES[day.date] && DAY_OVERRIDES[day.date].brief) return DAY_OVERRIDES[day.date].brief;
   const lines = [`📅 ${day.date} — Cotta Concierge Daily Brief`, "", "Today's team:"];
   if (weekday) {
     if (!onHoliday.includes("Ross"))   lines.push("• @Ross — 09:00–17:00 (oversight)");
@@ -791,7 +852,7 @@ export default function App() {
   const week    = month.weeks[wk];
   const day     = week.days[dy];
   const agents  = getAgents(day, holidays);
-  const rows    = assignTasks(agents);
+  const rows    = assignTasks(agents, fixedTasksFor(day.date, agents) || []);
   const extras  = assignExtraTasks(day, agents, rows.find(r => r.task === "HubSpot").blocks);
   const weekday = isWD(day.date);
   const sophiaEnd = sophiaHandoverHour(day.date);
