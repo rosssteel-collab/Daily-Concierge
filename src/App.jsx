@@ -367,6 +367,8 @@ const DEFAULT_HOLIDAYS = [
   { agent: "Ross", from: "2026-12-25", to: "2026-12-26" },
   { agent: "Angela", from: "2026-12-25", to: "2026-12-26" },
   { agent: "Harvey", from: "2026-12-25", to: "2026-12-26" },
+  { agent: "Harvey", from: "2027-01-02", to: "2027-01-02" },
+  { agent: "Angela", from: "2027-01-05", to: "2027-01-05" },
 ];
 
 // Check if an agent is on holiday on a given date string (e.g. "Mon 15/6")
@@ -459,6 +461,7 @@ Tasks:
 
 React ✅ once seen. Notify in thread before stepping away. Don't hand over until the next person reacts.`,
   },
+  "Sat 2/1": { tasks: [] }, // Harvey off — no Orders Check
 };
 const WEEKLY_TASK = { name: "Orders Check", hours: 2 }; // last week's orders show as delivered
 const EXTRA_TASKS_START = "2026-12-15"; // first day: Tue 15 Dec
@@ -509,9 +512,13 @@ function sophiaHasLeft(dateStr) {
 // Use start/end for fixed hours, or lunchOf to cover whatever lunch slot that agent gets.
 //   Fri 4/12:  Harvey is off, so Ross covers Angela's lunch.
 //   Sat 12/12: Harvey is off, so Ross covers his 9-13 and Angela's lunch.
+//   Sat 2/1:   Harvey is off, so Ross covers 9-13 and Angela's lunch.
+//   Tue 5/1:   Angela is off, so Ross covers Harvey's lunch.
 const EXTRA_HUBSPOT_COVER = {
   "Fri 4/12":  [{ name: "Ross", lunchOf: "Angela" }],
   "Sat 12/12": [{ name: "Ross", start: 9, end: 13 }, { name: "Ross", lunchOf: "Angela" }],
+  "Sat 2/1":   [{ name: "Ross", start: 9, end: 13 }, { name: "Ross", lunchOf: "Angela" }],
+  "Tue 5/1":   [{ name: "Ross", lunchOf: "Harvey" }],
 };
 function extraCoverFor(dateStr, agents, onHoliday) {
   return (EXTRA_HUBSPOT_COVER[dateStr] || [])
@@ -519,7 +526,7 @@ function extraCoverFor(dateStr, agents, onHoliday) {
     .map(c => {
       if (!c.lunchOf) return c;
       const a = agents.find(x => x.name === c.lunchOf);
-      return a && a.lunch ? { name: c.name, start: a.lunch[0], end: a.lunch[1] } : null;
+      return a && a.lunch ? { ...c, start: a.lunch[0], end: a.lunch[1] } : null;
     })
     .filter(Boolean);
 }
@@ -781,24 +788,30 @@ function buildSlack(day, agents, weekday, onHoliday, extras = []) {
   if (isClosedDay(day.date)) return `📅 ${day.date} — Cotta Concierge is closed today. No cover required.`;
   if (DAY_OVERRIDES[day.date] && DAY_OVERRIDES[day.date].brief) return DAY_OVERRIDES[day.date].brief;
   const lines = [`📅 ${day.date} — Cotta Concierge Daily Brief`, "", "Today's team:"];
+  const cover = extraCoverFor(day.date, agents, onHoliday);
+  const spansFor = name => cover.filter(c => c.name === name)
+    .map(c => `${fmt(c.start)}–${fmt(c.end)}`).join(" and ");
   if (weekday) {
-    if (!onHoliday.includes("Ross"))   lines.push("• @Ross — 09:00–17:00 (oversight)");
+    if (!onHoliday.includes("Ross")) {
+      const extra = spansFor("Ross");
+      lines.push("• @Ross — 09:00–17:00 (oversight)" + (extra ? `, plus ${extra} (HubSpot cover)` : ""));
+    }
     if (!sophiaHasLeft(day.date) && !onHoliday.includes("Sophia")) lines.push("• @Sophia — 09:00–17:00");
   }
   agents.forEach(a => lines.push(`• @${a.name} — ${fmt(a.start)}–${fmt(a.end)}`));
   // Weekend cover from UK staff isn't in the weekday list above, so list it here
   if (!weekday) {
-    const byName = {};
-    extraCoverFor(day.date, agents, onHoliday).forEach(c =>
-      (byName[c.name] = byName[c.name] || []).push(`${fmt(c.start)}–${fmt(c.end)}`));
-    Object.entries(byName).forEach(([n, spans]) =>
-      lines.push(`• @${n} — ${spans.join(" and ")} (HubSpot cover)`));
+    [...new Set(cover.map(c => c.name))].forEach(n =>
+      lines.push(`• @${n} — ${spansFor(n)} (HubSpot cover)`));
   }
   if (onHoliday.length > 0) {
     lines.push("", `🏖 On holiday today: ${onHoliday.join(", ")}`);
   }
   lines.push("", "Lunch schedule:");
-  agents.forEach(a => lines.push(`• ${a.name} — ${fmt(a.lunch[0])}–${fmt(a.lunch[1])}`));
+  agents.forEach(a => {
+    const by = cover.find(c => c.lunchOf === a.name);
+    lines.push(`• ${a.name} — ${fmt(a.lunch[0])}–${fmt(a.lunch[1])}` + (by ? ` (@${by.name} covering)` : ""));
+  });
   if (extras.length > 0) {
     lines.push("", "Tasks:");
     extras.forEach(e => lines.push(e.name
